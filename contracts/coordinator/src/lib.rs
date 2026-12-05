@@ -126,4 +126,45 @@ impl Coordinator {
 
         Ok(randomness)
     }
+
+    /// Cancels a pending randomness request and refunds the escrowed fee to `requester`.
+    pub fn cancel_request(
+        env: Env,
+        requester: Address,
+        request_id: u64,
+    ) -> Result<(), SoroRandError> {
+        requester.require_auth();
+
+        let mut req = storage::get_request(&env, request_id).ok_or(SoroRandError::RequestNotFound)?;
+        if req.status != RequestStatus::Pending {
+            return Err(SoroRandError::RequestNotPending);
+        }
+        if req.requester != requester {
+            return Err(SoroRandError::Unauthorized);
+        }
+
+        req.status = RequestStatus::Cancelled;
+        storage::set_request(&env, &req);
+
+        if req.fee > 0 {
+            let config = storage::get_config(&env)?;
+            let token_client = token::Client::new(&env, &config.fee_token);
+            token_client.transfer(&env.current_contract_address(), &requester, &req.fee);
+        }
+
+        env.events()
+            .publish((symbol_short!("rand_can"), request_id), req.fee);
+
+        Ok(())
+    }
+
+    /// Returns a randomness request by ID, if it exists.
+    pub fn get_request(env: Env, request_id: u64) -> Option<RandomnessRequest> {
+        storage::get_request(&env, request_id)
+    }
+
+    /// Returns the stored coordinator configuration.
+    pub fn get_config(env: Env) -> Result<CoordinatorConfig, SoroRandError> {
+        storage::get_config(&env)
+    }
 }
