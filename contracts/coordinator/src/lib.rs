@@ -2,8 +2,27 @@
 
 mod storage;
 
-use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env};
+use soroban_sdk::{contract, contractclient, contractimpl, symbol_short, token, Address, BytesN, Env};
 use sororand_types::{CoordinatorConfig, RandomnessRequest, RequestStatus, SoroRandError};
+
+#[contractclient(name = "VerifierClient")]
+pub trait VerifierInterface {
+    fn verify_and_store(
+        env: Env,
+        round: u64,
+        signature_g1: BytesN<48>,
+    ) -> Result<BytesN<32>, SoroRandError>;
+}
+
+#[contractclient(name = "ConsumerClient")]
+pub trait ConsumerInterface {
+    fn fulfill_randomness(
+        env: Env,
+        request_id: u64,
+        round: u64,
+        randomness: BytesN<32>,
+    ) -> Result<(), SoroRandError>;
+}
 
 #[contract]
 pub struct Coordinator;
@@ -66,5 +85,45 @@ impl Coordinator {
         env.events().publish((symbol_short!("rand_req"), id), round);
 
         Ok(id)
+    }
+
+    /// Fulfills a pending randomness request by verifying the drand signature, invoking the
+    /// consumer callback, and paying out the escrowed fee to `relayer`.
+    pub fn fulfill_request(
+        env: Env,
+        relayer: Address,
+        request_id: u64,
+        signature_g1: BytesN<48>,
+    ) -> Result<BytesN<32>, SoroRandError> {
+        relayer.require_auth();
+
+        let mut req = storage::get_request(&env, request_id).ok_or(SoroRandError::RequestNotFound)?;
+        if req.status != RequestStatus::Pending {
+            return Err(SoroRandError::RequestNotPending);
+        }
+
+        let config = storage::get_config(&env)?;
+        let verifier_client = VerifierClient::new(&env, &config.verifier);
+        let randomness = verifier_client
+            .try_verify_and_store(&req.round, &signature_g1)
+            .map_err(|_| SoroRandError::VerificationFailed)?
+            .map_err(|_| SoroRandError::VerificationFailed)?;
+
+        req.status = RequestStatus::Fulfilled;
+        req.randomness = Some(randomness.clone());
+        storage::set_request(&env, &req);
+
+        let consumer_client = ConsumerClient::new(&env, &req.callback_contract);
+        consumer_client.fulfill_randomness(&request_id, &req.round, &randomness);
+
+        if req.fee > 0 {
+            let token_client = token::Client::new(&env, &config.fee_token);
+            token_client.transfer(&env.current_contract_address(), &relayer, &req.fee);
+        }
+
+        env.events()
+            .publish((symbol_short!("rand_ful"), request_id), randomness.clone());
+
+        Ok(randomness)
     }
 }
