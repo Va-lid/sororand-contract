@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sororand_types", "contracts/beacon_verifier"]
+members = ["crates/sororand_types", "contracts/beacon_verifier", "contracts/coordinator"]
 
 [workspace.package]
 edition = "2021"
