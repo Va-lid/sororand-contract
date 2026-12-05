@@ -2,6 +2,8 @@
 
 mod crypto;
 mod storage;
+#[cfg(test)]
+mod test;
 
 use soroban_sdk::{contract, contractimpl, symbol_short, Address, Bytes, BytesN, Env};
 use sororand_types::{BeaconConfig, SoroRandError};
