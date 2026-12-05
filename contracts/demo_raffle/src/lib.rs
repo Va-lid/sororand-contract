@@ -2,7 +2,9 @@
 
 mod storage;
 
-use soroban_sdk::{contract, contractclient, contractimpl, symbol_short, token, Address, Env, Vec};
+use soroban_sdk::{
+    contract, contractclient, contractimpl, symbol_short, token, Address, BytesN, Env, Vec,
+};
 use sororand_types::{RaffleData, SoroRandError};
 
 #[contractclient(name = "CoordinatorClient")]
@@ -125,5 +127,97 @@ impl DemoRaffle {
             .publish((symbol_short!("raf_draw"), raffle_id), request_id);
 
         Ok(request_id)
+    }
+
+    /// Coordinator callback that selects the raffle winner from verified `randomness`.
+    pub fn fulfill_randomness(
+        env: Env,
+        request_id: u64,
+        round: u64,
+        randomness: BytesN<32>,
+    ) -> Result<(), SoroRandError> {
+        let coordinator = storage::get_coordinator(&env)?;
+        coordinator.require_auth();
+
+        let raffle_id =
+            storage::get_request_raffle(&env, request_id).ok_or(SoroRandError::RequestNotFound)?;
+        let mut raffle =
+            storage::get_raffle(&env, raffle_id).ok_or(SoroRandError::RaffleNotFound)?;
+
+        if raffle.drand_round != round || raffle.request_id != Some(request_id) {
+            return Err(SoroRandError::RequestNotFound);
+        }
+        if raffle.winner.is_some() {
+            return Err(SoroRandError::AlreadyDrawn);
+        }
+        if raffle.participants.is_empty() {
+            return Err(SoroRandError::NoParticipants);
+        }
+
+        let rand_bytes = randomness.to_array();
+        let sample = u64::from_be_bytes([
+            rand_bytes[0],
+            rand_bytes[1],
+            rand_bytes[2],
+            rand_bytes[3],
+            rand_bytes[4],
+            rand_bytes[5],
+            rand_bytes[6],
+            rand_bytes[7],
+        ]);
+        let count = raffle.participants.len() as u64;
+        let winner_idx = sample
+            .checked_rem(count)
+            .ok_or(SoroRandError::ArithmeticOverflow)? as u32;
+        let winner = raffle
+            .participants
+            .get(winner_idx)
+            .ok_or(SoroRandError::NoParticipants)?;
+
+        raffle.winner = Some(winner.clone());
+        storage::set_raffle(&env, &raffle);
+
+        env.events()
+            .publish((symbol_short!("raf_win"), raffle_id), winner);
+
+        Ok(())
+    }
+
+    /// Transfers the accumulated ticket pot to the winning participant.
+    pub fn claim_prize(env: Env, winner: Address, raffle_id: u64) -> Result<(), SoroRandError> {
+        winner.require_auth();
+
+        let mut raffle =
+            storage::get_raffle(&env, raffle_id).ok_or(SoroRandError::RaffleNotFound)?;
+        if raffle.winner.as_ref() != Some(&winner) {
+            return Err(SoroRandError::Unauthorized);
+        }
+        if raffle.claimed {
+            return Err(SoroRandError::AlreadyClaimed);
+        }
+
+        let pot = raffle
+            .ticket_price
+            .checked_mul(raffle.participants.len() as i128)
+            .ok_or(SoroRandError::ArithmeticOverflow)?;
+
+        raffle.claimed = true;
+        storage::set_raffle(&env, &raffle);
+
+        if pot > 0 {
+            let ticket_token = storage::get_ticket_token(&env)?;
+            let token_client = token::Client::new(&env, &ticket_token);
+            token_client.transfer(&env.current_contract_address(), &winner, &pot);
+        }
+
+        env.events()
+            .publish((symbol_short!("raf_claim"), raffle_id), (winner, pot));
+
+        Ok(())
+    }
+
+    /// Returns raffle data by ID, if it exists.
+    pub fn get_raffle(env: Env, raffle_id: u64) -> Option<RaffleData> {
+        storage::get_raffle(&env, raffle_id)
     }
 }
