@@ -1,6 +1,8 @@
 #![no_std]
 
 mod storage;
+#[cfg(test)]
+mod test;
 
 use soroban_sdk::{contract, contractclient, contractimpl, symbol_short, token, Address, BytesN, Env};
 use sororand_types::{CoordinatorConfig, RandomnessRequest, RequestStatus, SoroRandError};
