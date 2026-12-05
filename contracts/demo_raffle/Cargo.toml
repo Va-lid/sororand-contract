@@ -1,0 +1,17 @@
+[package]
+name = "demo_raffle"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+sororand_types = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+beacon_verifier = { path = "../beacon_verifier" }
+coordinator = { path = "../coordinator" }
